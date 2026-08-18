@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-serif: 'Cormorant Garamond', 'Italiana', Georgia, serif;
+    --font-cinzel: 'Cinzel', serif;
+    --font-sans: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  html {
+    font-size: 16.5px;
+  }
+
+  body {
+    font-family: var(--font-serif);
+    background-color: #18090e;
+    color: #ede5db;
+    overflow-x: hidden;
+    line-height: 1.65;
+  }
+}
+
+.font-serif {
+  font-family: 'Cormorant Garamond', 'Italiana', Georgia, serif;
+}
+
+.font-cinzel {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
+.font-sans {
+  font-family: 'Montserrat', sans-serif;
+}
+
+/* Deep velvet burgundy vignette gradient matching the gala poster */
+.bg-burgundy-hero {
+  background: radial-gradient(ellipse 90% 70% at 50% 20%, #3a0d1b 0%, #200811 50%, #0d0307 100%);
+}
+
+.bg-burgundy-section {
+  background-color: #1c0b11;
+}
+
+.bg-burgundy-card {
+  background-color: #230e16;
+}
+
+.gold-gradient-text {
+  background: linear-gradient(135deg, #ede0c4 0%, #c8a251 50%, #9a7629 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}

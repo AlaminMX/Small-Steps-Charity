@@ -1,0 +1,6 @@
+{
+  "name": "Small Steps Ticketing System",
+  "description": "Production-grade digital ticketing, checkout, verification and check-in system for Small Steps Charity Initiative gala event The Burgundy Affair.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
