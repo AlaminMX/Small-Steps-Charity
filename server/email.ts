@@ -70,7 +70,7 @@ export async function sendPaymentSuccessAndTicketsEmail(
   order: Order,
   tickets: Ticket[]
 ): Promise<boolean> {
-  const event = db.getEventDetails();
+  const event = await db.getEventDetails();
   const ticketListHtml = tickets
     .map(
       (t, idx) => `
