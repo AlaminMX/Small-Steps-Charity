@@ -6,28 +6,10 @@
 // knew the URL.
 
 import { Request, Response, NextFunction } from 'express';
-import { supabase } from './supabaseClient';
-import { hashToken } from './crypto';
+import { db } from './db';
 
 export interface AuthedRequest extends Request {
   authUser?: { role: 'admin' | 'staff'; displayName: string };
-}
-
-async function resolveSession(token: string): Promise<{ role: 'admin' | 'staff'; displayName: string } | null> {
-  const tokenHash = hashToken(token);
-  const { data, error } = await supabase
-    .from('admin_sessions')
-    .select('role, display_name, expires_at')
-    .eq('token_hash', tokenHash)
-    .maybeSingle();
-
-  if (error || !data) return null;
-  if (new Date(data.expires_at).getTime() < Date.now()) {
-    // Expired — clean it up, fail closed
-    await supabase.from('admin_sessions').delete().eq('token_hash', tokenHash);
-    return null;
-  }
-  return { role: data.role as 'admin' | 'staff', displayName: data.display_name };
 }
 
 function extractToken(req: Request): string | null {
@@ -42,7 +24,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
   if (!token) {
     return res.status(401).json({ success: false, error: 'Authentication required.' });
   }
-  const session = await resolveSession(token);
+  const session = await db.resolveSession(token);
   if (!session) {
     return res.status(401).json({ success: false, error: 'Invalid or expired session. Please log in again.' });
   }
@@ -56,7 +38,7 @@ export async function requireAdmin(req: AuthedRequest, res: Response, next: Next
   if (!token) {
     return res.status(401).json({ success: false, error: 'Authentication required.' });
   }
-  const session = await resolveSession(token);
+  const session = await db.resolveSession(token);
   if (!session) {
     return res.status(401).json({ success: false, error: 'Invalid or expired session. Please log in again.' });
   }

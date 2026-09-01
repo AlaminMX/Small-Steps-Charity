@@ -689,21 +689,28 @@ class DatabaseStore {
   // Sessions (real, revocable login tokens)
   // -------------------------------------------------------------------------
 
+  private sessions: Map<string, { role: 'admin' | 'staff'; displayName: string; expiresAt: number }> = new Map();
+
   async createSession(role: 'admin' | 'staff', displayName: string, hoursValid = 12): Promise<string> {
     const token = generateSessionToken();
-    const expiresAt = new Date(Date.now() + hoursValid * 60 * 60 * 1000).toISOString();
-    const { error } = await supabase.from('admin_sessions').insert({
-      token_hash: hashToken(token),
-      role,
-      display_name: displayName,
-      expires_at: expiresAt
-    });
-    if (error) throw new Error('Failed to create session: ' + error.message);
+    const expiresAt = Date.now() + hoursValid * 60 * 60 * 1000;
+    this.sessions.set(hashToken(token), { role, displayName, expiresAt });
     return token;
   }
 
+  async resolveSession(token: string): Promise<{ role: 'admin' | 'staff'; displayName: string } | null> {
+    const tokenHash = hashToken(token);
+    const session = this.sessions.get(tokenHash);
+    if (!session) return null;
+    if (session.expiresAt < Date.now()) {
+      this.sessions.delete(tokenHash);
+      return null;
+    }
+    return { role: session.role, displayName: session.displayName };
+  }
+
   async revokeSession(token: string): Promise<void> {
-    await supabase.from('admin_sessions').delete().eq('token_hash', hashToken(token));
+    this.sessions.delete(hashToken(token));
   }
 
   // -------------------------------------------------------------------------
