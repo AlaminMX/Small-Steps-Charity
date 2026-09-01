@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Lock, Shield, User, AlertCircle, KeyRound } from 'lucide-react';
+import { X, Lock, Shield, User, AlertCircle, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { api } from '../lib/api';
 
 interface LoginModalProps {
@@ -17,6 +17,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 }) => {
   const [role, setRole] = useState<'admin' | 'staff'>(initialRole);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -112,14 +113,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <div className="relative">
               <KeyRound className="w-4 h-4 text-[#C8A251] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 placeholder="Enter Access Passcode"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full bg-[#16080E] border border-[#3B1522] focus:border-[#C8A251] pl-11 pr-4 py-3 text-sm text-[#EDE5DB] rounded-[2px] focus:outline-none transition-colors"
+                className="w-full bg-[#16080E] border border-[#3B1522] focus:border-[#C8A251] pl-11 pr-11 py-3 text-sm text-[#EDE5DB] rounded-[2px] focus:outline-none transition-colors"
                 autoFocus
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide passcode' : 'Show passcode'}
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#C7BCAD] hover:text-[#EDE5DB] transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
