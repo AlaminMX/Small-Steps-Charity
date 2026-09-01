@@ -26,6 +26,7 @@ import {
 import { AdminStats, AuditLog, EventDetails, Order, TicketType } from '../../types';
 import { api } from '../../lib/api';
 import { AnalyticsView } from './AnalyticsView';
+import { PaymentSettingsPanel } from './PaymentSettingsPanel';
 import { generateAdminReportPDF } from '../../lib/pdfGenerator';
 
 interface AdminDashboardProps {
@@ -48,6 +49,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     | 'ticket_types'
     | 'analytics'
     | 'event_settings'
+    | 'payment_settings'
     | 'audit_logs'
     | 'exports'
   >('overview');
@@ -195,6 +197,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     { id: 'ticket_types', label: 'Ticket Categories', icon: Sliders },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'event_settings', label: 'Event Settings', icon: Calendar },
+    { id: 'payment_settings', label: 'Payment Integration', icon: DollarSign },
     { id: 'audit_logs', label: 'Audit Logs', icon: ShieldCheck },
     { id: 'exports', label: 'Exports (CSV/PDF)', icon: FileSpreadsheet },
   ];
@@ -910,6 +913,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </form>
               </div>
             )}
+
+            {activeTab === 'payment_settings' && <PaymentSettingsPanel />}
 
             {/* VIEW 9: AUDIT LOGS */}
             {activeTab === 'audit_logs' && (
