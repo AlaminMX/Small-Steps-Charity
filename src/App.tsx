@@ -22,8 +22,19 @@ export default function App() {
     'home'
   );
 
-  // Authenticated State
-  const [currentUser, setCurrentUser] = useState<any | null>(null);
+  // Authenticated State — restore from a previous session if the token is
+  // still present, so a page refresh doesn't silently boot the admin/staff
+  // back to the public site while their session is still valid server-side.
+  const [currentUser, setCurrentUser] = useState<any | null>(() => {
+    try {
+      const raw = localStorage.getItem('ss_auth_user');
+      const token = localStorage.getItem('ss_auth_token');
+      if (raw && token) return JSON.parse(raw);
+    } catch {
+      /* no-op */
+    }
+    return null;
+  });
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [loginInitialRole, setLoginInitialRole] = useState<'admin' | 'staff'>('admin');
 
@@ -181,6 +192,11 @@ export default function App() {
 
   const handleLoginSuccess = (user: any) => {
     setCurrentUser(user);
+    try {
+      localStorage.setItem('ss_auth_user', JSON.stringify(user));
+    } catch {
+      /* no-op */
+    }
     if (user.role === 'admin') {
       setCurrentView('admin');
     } else {
@@ -189,6 +205,12 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    api.logout().catch(() => {});
+    try {
+      localStorage.removeItem('ss_auth_user');
+    } catch {
+      /* no-op */
+    }
     setCurrentUser(null);
     setCurrentView('home');
   };
