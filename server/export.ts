@@ -3,10 +3,10 @@ import { db } from './db';
 /**
  * Generate clean CSV formatted string for administrative datasets
  */
-export function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins' | 'payments'): string {
+export async function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins' | 'payments'): Promise<string> {
   switch (type) {
     case 'orders': {
-      const orders = db.getAllOrders();
+      const orders = await db.getAllOrders();
       const headers = [
         'Order ID',
         'Order Number',
@@ -37,7 +37,7 @@ export function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins
     }
 
     case 'tickets': {
-      const tickets = db.getAllTickets();
+      const tickets = await db.getAllTickets();
       const headers = [
         'Ticket ID',
         'Ticket Code',
@@ -70,7 +70,7 @@ export function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins
     }
 
     case 'attendees': {
-      const tickets = db.getAllTickets();
+      const tickets = await db.getAllTickets();
       const headers = [
         'Attendee ID',
         'Title',
@@ -95,16 +95,8 @@ export function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins
     }
 
     case 'checkins': {
-      const stats = db.getAdminStats();
-      const headers = [
-        'Check-In ID',
-        'Ticket Code',
-        'Attendee Name',
-        'Ticket Type',
-        'Staff Name',
-        'Mode',
-        'Scanned At'
-      ];
+      const stats = await db.getAdminStats();
+      const headers = ['Check-In ID', 'Ticket Code', 'Attendee Name', 'Ticket Type', 'Staff Name', 'Mode', 'Scanned At'];
       const rows = stats.recentCheckIns.map((c) => [
         `"${c.id}"`,
         `"${c.ticketCode}"`,
@@ -118,17 +110,8 @@ export function generateCSV(type: 'orders' | 'tickets' | 'attendees' | 'checkins
     }
 
     case 'payments': {
-      const orders = db.getAllOrders();
-      const headers = [
-        'Order Number',
-        'Buyer Email',
-        'Amount (NGN)',
-        'Currency',
-        'Payment Reference',
-        'Status',
-        'Transaction ID',
-        'Timestamp'
-      ];
+      const orders = await db.getAllOrders();
+      const headers = ['Order Number', 'Buyer Email', 'Amount (NGN)', 'Currency', 'Payment Reference', 'Status', 'Transaction ID', 'Timestamp'];
       const rows = orders.map((o) => [
         `"${o.orderNumber}"`,
         `"${o.buyerEmail}"`,
