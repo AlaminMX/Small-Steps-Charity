@@ -1,7 +1,8 @@
 import crypto from 'crypto';
+import { supabase } from './supabaseClient';
+import { encryptSecret, decryptSecret, maskSecret, generateSessionToken, hashToken } from './crypto';
 import {
   AdminStats,
-  AdminUser,
   AttendeeInput,
   AuditLog,
   CheckInRecord,
@@ -9,184 +10,223 @@ import {
   Order,
   OrderItem,
   Ticket,
-  TicketStatus,
   TicketType
 } from '../src/types';
 
-// In-memory persistent database engine initialized with Small Steps The Burgundy Affair data
-class DatabaseStore {
-  private eventDetails: EventDetails = {
-    id: '00000000-0000-0000-0000-000000000001',
-    title: 'Small Steps: The Burgundy Affair',
-    theme: 'Beyond the Red Carpet',
-    eventDate: '2026-11-28',
-    eventTime: '4:00 PM',
-    dressCode: 'Black Tie',
-    venueNotes: 'Venue details will be sent to your email after purchase.',
-    description:
-      'An elegant evening dedicated to compassion, generosity, and meaningful impact. Hosted by Small Steps Charity Initiative to support sanitary and personal hygiene supplies for secondary school students.',
-    currency: 'NGN',
-    currencySymbol: '₦',
-    noRefundNotice: 'All ticket sales are final. Strictly no refunds under any circumstances.',
-    timezone: 'Africa/Lagos',
-    isActive: true,
-    updatedAt: new Date().toISOString()
+// ---------------------------------------------------------------------------
+// Row -> App type mappers (DB is snake_case, app types are camelCase)
+// ---------------------------------------------------------------------------
+
+function mapEvent(row: any): EventDetails {
+  return {
+    id: row.id,
+    title: row.title,
+    theme: row.theme,
+    eventDate: row.event_date,
+    eventTime: row.event_time,
+    dressCode: row.dress_code,
+    venueNotes: row.venue_notes,
+    description: row.description,
+    currency: row.currency,
+    currencySymbol: row.currency_symbol,
+    noRefundNotice: row.no_refund_notice,
+    timezone: row.timezone,
+    isActive: row.is_active,
+    updatedAt: row.updated_at
   };
+}
 
-  private ticketTypes: TicketType[] = [
-    {
-      id: '00000000-0000-0000-0000-000000000011',
-      eventId: '00000000-0000-0000-0000-000000000001',
-      name: 'Early Bird',
-      price: 25000,
-      originalInventory: 50,
-      availableInventory: 50,
-      soldCount: 0,
-      reservedCount: 0,
-      isEnabled: true,
-      description: 'Special early registration tier for patrons and supporters. Limited availability.',
-      perks: [
-        'Gala Admission',
-        'Red Carpet Entry',
-        'Gourmet Dinner',
-        'Commemorative Event Badge',
-        'Direct Charity Impact Contribution'
-      ],
-      sortOrder: 1
-    },
-    {
-      id: '00000000-0000-0000-0000-000000000012',
-      eventId: '00000000-0000-0000-0000-000000000001',
-      name: 'Regular',
-      price: 30000,
-      originalInventory: 300,
-      availableInventory: 300,
-      soldCount: 0,
-      reservedCount: 0,
-      isEnabled: true,
-      description: 'Standard gala admission with complete dinner and charity presentation access.',
-      perks: [
-        'Full Gala Evening Admission',
-        'Red Carpet Experience',
-        'Multi-Course Gala Dinner',
-        'Charity Impact Presentation',
-        'Network with Philanthropists'
-      ],
-      sortOrder: 2
-    },
-    {
-      id: '00000000-0000-0000-0000-000000000013',
-      eventId: '00000000-0000-0000-0000-000000000001',
-      name: 'VIP',
-      price: 50000,
-      originalInventory: 50,
-      availableInventory: 50,
-      soldCount: 0,
-      reservedCount: 0,
-      isEnabled: true,
-      description: 'Exclusive VIP seating, priority entrance, champagne reception, and special recognition.',
-      perks: [
-        'Priority VIP Red Carpet & Seating',
-        'Exclusive Champagne Reception',
-        'Gourmet 4-Course Dinner Service',
-        'VIP Lounge Access',
-        'Official Small Steps Benefactor Recognition',
-        'Deluxe Charity Gift Box'
-      ],
-      sortOrder: 3
+function mapTicketType(row: any): TicketType {
+  return {
+    id: row.id,
+    eventId: row.event_id,
+    name: row.name,
+    price: Number(row.price),
+    originalInventory: row.original_inventory,
+    availableInventory: row.available_inventory,
+    soldCount: row.sold_count,
+    reservedCount: row.reserved_count,
+    isEnabled: row.is_enabled,
+    description: row.description,
+    perks: row.perks || [],
+    sortOrder: row.sort_order
+  };
+}
+
+function mapOrder(row: any, items: OrderItem[], attendees: AttendeeInput[]): Order {
+  return {
+    id: row.id,
+    orderNumber: row.order_number,
+    buyerName: row.buyer_name,
+    buyerEmail: row.buyer_email,
+    buyerPhone: row.buyer_phone,
+    totalAmount: Number(row.total_amount),
+    currency: row.currency,
+    status: row.status,
+    paymentReference: row.payment_reference,
+    flutterwaveTxId: row.flutterwave_tx_id || undefined,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    items,
+    attendees
+  };
+}
+
+function mapOrderItem(row: any): OrderItem {
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    ticketTypeId: row.ticket_type_id,
+    ticketTypeName: row.ticket_type_name,
+    unitPrice: Number(row.unit_price),
+    quantity: row.quantity,
+    subtotal: Number(row.subtotal)
+  };
+}
+
+function mapAttendee(row: any): AttendeeInput {
+  return {
+    id: row.id,
+    title: row.title,
+    fullName: row.full_name,
+    gender: row.gender,
+    ticketTypeId: row.ticket_type_id,
+    ticketTypeName: row.ticket_type_name,
+    ticketPrice: 0
+  };
+}
+
+function mapTicket(row: any, orderNumber: string, event: EventDetails): Ticket {
+  return {
+    id: row.id,
+    ticketCode: row.ticket_code,
+    qrToken: row.qr_token,
+    orderId: row.order_id,
+    orderNumber,
+    attendeeId: row.attendee_id,
+    attendeeName: row.attendee_name,
+    attendeeTitle: row.attendee_title,
+    attendeeGender: row.attendee_gender,
+    ticketTypeId: row.ticket_type_id,
+    ticketTypeName: row.ticket_type_name,
+    price: Number(row.price),
+    status: row.status,
+    checkedInAt: row.checked_in_at || undefined,
+    checkedInBy: row.checked_in_by || undefined,
+    createdAt: row.created_at,
+    eventDetails: {
+      title: event.title,
+      theme: event.theme,
+      eventDate: event.eventDate,
+      eventTime: event.eventTime,
+      dressCode: event.dressCode,
+      venueNotes: event.venueNotes
     }
-  ];
+  };
+}
 
-  private orders: Map<string, Order> = new Map();
-  private tickets: Map<string, Ticket> = new Map();
-  private checkIns: CheckInRecord[] = [];
-  private auditLogs: AuditLog[] = [];
-  private payments: Map<string, any> = new Map();
+function mapCheckIn(row: any): CheckInRecord {
+  return {
+    id: row.id,
+    ticketId: row.ticket_id,
+    ticketCode: row.ticket_code,
+    attendeeName: row.attendee_name,
+    ticketTypeName: row.ticket_type_name,
+    staffId: row.staff_id,
+    staffName: row.staff_name,
+    mode: row.mode,
+    scannedAt: row.scanned_at,
+    deviceInfo: row.device_info || undefined
+  };
+}
 
-  constructor() {
-    this.startExpirationWorker();
-    this.seedInitialSampleData();
-  }
+function mapAuditLog(row: any): AuditLog {
+  return {
+    id: row.id,
+    actor: row.actor,
+    role: row.role,
+    action: row.action,
+    targetType: row.target_type,
+    targetId: row.target_id || undefined,
+    details: row.details || undefined,
+    ipAddress: row.ip_address || undefined,
+    createdAt: row.created_at
+  };
+}
 
-  // Periodic worker to release unpaid reservations older than 15 minutes
-  private startExpirationWorker() {
-    setInterval(() => {
-      const now = new Date().getTime();
-      this.orders.forEach((order) => {
-        if (order.status === 'pending') {
-          const expiresAt = new Date(order.expiresAt).getTime();
-          if (now > expiresAt) {
-            this.expireOrder(order.id);
-          }
-        }
-      });
-    }, 15000); // Check every 15 seconds
-  }
+const EVENT_ID = '00000000-0000-0000-0000-000000000001';
 
-  private seedInitialSampleData() {
-    // Add initial audit log
-    this.auditLogs.push({
-      id: crypto.randomUUID(),
-      actor: 'System Initialization',
-      role: 'system',
-      action: 'SYSTEM_BOOTSTRAP',
-      targetType: 'event',
-      targetId: this.eventDetails.id,
-      details: { event: this.eventDetails.title, date: this.eventDetails.eventDate },
-      createdAt: new Date().toISOString()
-    });
-  }
-
+class DatabaseStore {
+  // -------------------------------------------------------------------------
   // Event Details
-  public getEventDetails(): EventDetails {
-    return { ...this.eventDetails };
+  // -------------------------------------------------------------------------
+
+  async getEventDetails(): Promise<EventDetails> {
+    const { data, error } = await supabase.from('events').select('*').eq('id', EVENT_ID).single();
+    if (error || !data) throw new Error('Event not found.');
+    return mapEvent(data);
   }
 
-  public updateEventDetails(updates: Partial<EventDetails>, actor = 'Super Admin'): EventDetails {
-    this.eventDetails = {
-      ...this.eventDetails,
-      ...updates,
-      updatedAt: new Date().toISOString()
-    };
+  async updateEventDetails(updates: Partial<EventDetails>, actor = 'Super Admin'): Promise<EventDetails> {
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (updates.title !== undefined) patch.title = updates.title;
+    if (updates.theme !== undefined) patch.theme = updates.theme;
+    if (updates.eventDate !== undefined) patch.event_date = updates.eventDate;
+    if (updates.eventTime !== undefined) patch.event_time = updates.eventTime;
+    if (updates.dressCode !== undefined) patch.dress_code = updates.dressCode;
+    if (updates.venueNotes !== undefined) patch.venue_notes = updates.venueNotes;
+    if (updates.description !== undefined) patch.description = updates.description;
+    if (updates.noRefundNotice !== undefined) patch.no_refund_notice = updates.noRefundNotice;
+    if (updates.isActive !== undefined) patch.is_active = updates.isActive;
+
+    const { data, error } = await supabase.from('events').update(patch).eq('id', EVENT_ID).select().single();
+    if (error || !data) throw new Error(error?.message || 'Failed to update event.');
 
     this.logAudit({
       actor,
       role: 'super_admin',
       action: 'EVENT_SETTINGS_UPDATED',
       targetType: 'event',
-      targetId: this.eventDetails.id,
+      targetId: EVENT_ID,
       details: updates
     });
 
-    return { ...this.eventDetails };
+    return mapEvent(data);
   }
 
+  // -------------------------------------------------------------------------
   // Ticket Types
-  public getTicketTypes(): TicketType[] {
-    return this.ticketTypes.map((tt) => ({ ...tt }));
+  // -------------------------------------------------------------------------
+
+  async getTicketTypes(): Promise<TicketType[]> {
+    const { data, error } = await supabase.from('ticket_types').select('*').order('sort_order');
+    if (error) throw new Error(error.message);
+    return (data || []).map(mapTicketType);
   }
 
-  public getTicketTypeById(id: string): TicketType | undefined {
-    return this.ticketTypes.find((tt) => tt.id === id);
-  }
-
-  public updateTicketType(
+  async updateTicketType(
     id: string,
     updates: { isEnabled?: boolean; originalInventory?: number },
     actor = 'Super Admin'
-  ): TicketType | null {
-    const tt = this.ticketTypes.find((t) => t.id === id);
-    if (!tt) return null;
+  ): Promise<TicketType | null> {
+    const { data: existing, error: fetchErr } = await supabase
+      .from('ticket_types')
+      .select('*')
+      .eq('id', id)
+      .single();
+    if (fetchErr || !existing) return null;
 
-    if (updates.isEnabled !== undefined) {
-      tt.isEnabled = updates.isEnabled;
-    }
-
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (updates.isEnabled !== undefined) patch.is_enabled = updates.isEnabled;
     if (updates.originalInventory !== undefined) {
-      const diff = updates.originalInventory - tt.originalInventory;
-      tt.originalInventory = updates.originalInventory;
-      tt.availableInventory = Math.max(0, tt.availableInventory + diff);
+      const diff = updates.originalInventory - existing.original_inventory;
+      patch.original_inventory = updates.originalInventory;
+      patch.available_inventory = Math.max(0, existing.available_inventory + diff);
     }
+
+    const { data, error } = await supabase.from('ticket_types').update(patch).eq('id', id).select().single();
+    if (error || !data) return null;
 
     this.logAudit({
       actor,
@@ -194,224 +234,145 @@ class DatabaseStore {
       action: 'TICKET_TYPE_UPDATED',
       targetType: 'ticket_type',
       targetId: id,
-      details: { name: tt.name, ...updates }
+      details: { name: existing.name, ...updates }
     });
 
-    return { ...tt };
+    return mapTicketType(data);
   }
 
-  // Create Pending Order & Reserve Inventory (15 min lock)
-  public createPendingOrder(data: {
+  // -------------------------------------------------------------------------
+  // Orders — reservation uses the atomic create_pending_order() RPC so
+  // concurrent buyers can never oversell a ticket type.
+  // -------------------------------------------------------------------------
+
+  async createPendingOrder(data: {
     buyerName: string;
     buyerEmail: string;
     buyerPhone: string;
     items: { ticketTypeId: string; quantity: number }[];
     attendees: AttendeeInput[];
-  }): { success: boolean; order?: Order; error?: string } {
-    // 1. Validate items and inventory atomically
-    let totalAmount = 0;
-    const orderItems: OrderItem[] = [];
-
-    // Verify quantity bounds and availability
-    for (const item of data.items) {
-      if (item.quantity <= 0) continue;
-      const tt = this.ticketTypes.find((t) => t.id === item.ticketTypeId);
-      if (!tt || !tt.isEnabled) {
-        return { success: false, error: `Ticket category is not available.` };
-      }
-      if (tt.availableInventory < item.quantity) {
-        return {
-          success: false,
-          error: `Insufficient inventory for ${tt.name}. Only ${tt.availableInventory} ticket(s) remaining.`
-        };
-      }
-      const subtotal = tt.price * item.quantity;
-      totalAmount += subtotal;
-
-      orderItems.push({
-        id: crypto.randomUUID(),
-        orderId: '',
-        ticketTypeId: tt.id,
-        ticketTypeName: tt.name,
-        unitPrice: tt.price,
-        quantity: item.quantity,
-        subtotal
-      });
-    }
-
-    if (orderItems.length === 0) {
+  }): Promise<{ success: boolean; order?: Order; error?: string }> {
+    const validItems = data.items.filter((i) => i.quantity > 0);
+    if (validItems.length === 0) {
       return { success: false, error: 'No tickets selected.' };
     }
 
-    // Check attendee count matches ticket quantity
-    const totalRequestedTickets = data.items.reduce((acc, i) => acc + i.quantity, 0);
+    const totalRequestedTickets = validItems.reduce((acc, i) => acc + i.quantity, 0);
     if (data.attendees.length !== totalRequestedTickets) {
-      return {
-        success: false,
-        error: `Please provide details for all ${totalRequestedTickets} attendees.`
-      };
+      return { success: false, error: `Please provide details for all ${totalRequestedTickets} attendees.` };
     }
 
-    // 2. Reserve inventory
-    for (const item of data.items) {
-      const tt = this.ticketTypes.find((t) => t.id === item.ticketTypeId)!;
-      tt.availableInventory -= item.quantity;
-      tt.reservedCount += item.quantity;
-    }
-
-    // 3. Create Order
     const orderId = crypto.randomUUID();
     const orderNumber = `SSG-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const paymentReference = `FLW-SS-${orderId.slice(0, 8)}-${Date.now()}`;
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(); // 15 mins
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-    orderItems.forEach((oi) => (oi.orderId = orderId));
+    const { data: rpcResult, error } = await supabase.rpc('create_pending_order', {
+      p_order_id: orderId,
+      p_order_number: orderNumber,
+      p_buyer_name: data.buyerName.trim(),
+      p_buyer_email: data.buyerEmail.trim().toLowerCase(),
+      p_buyer_phone: data.buyerPhone.trim(),
+      p_payment_reference: paymentReference,
+      p_expires_at: expiresAt,
+      p_items: validItems,
+      p_attendees: data.attendees
+    });
 
-    const order: Order = {
-      id: orderId,
-      orderNumber,
-      buyerName: data.buyerName.trim(),
-      buyerEmail: data.buyerEmail.trim().toLowerCase(),
-      buyerPhone: data.buyerPhone.trim(),
-      totalAmount,
-      currency: 'NGN',
-      status: 'pending',
-      paymentReference,
-      expiresAt,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      items: orderItems,
-      attendees: data.attendees.map((att) => ({
-        ...att,
-        id: crypto.randomUUID()
-      }))
-    };
+    if (error) {
+      const msg = error.message || '';
+      if (msg.includes('INSUFFICIENT_INVENTORY')) {
+        const parts = msg.split(':');
+        return { success: false, error: `Insufficient inventory for ${parts[1] || 'this ticket type'}. Only ${parts[2] || '0'} ticket(s) remaining.` };
+      }
+      if (msg.includes('TICKET_TYPE_DISABLED')) {
+        return { success: false, error: `Ticket category "${msg.split(':')[1] || ''}" is not available.` };
+      }
+      if (msg.includes('TICKET_TYPE_NOT_FOUND')) {
+        return { success: false, error: 'One or more ticket categories could not be found.' };
+      }
+      return { success: false, error: 'Unable to reserve tickets. Please try again.' };
+    }
 
-    this.orders.set(orderId, order);
+    if (!rpcResult?.success) {
+      return { success: false, error: 'Unable to reserve tickets. Please try again.' };
+    }
+
+    const order = await this.getOrder(orderId);
+    if (!order) {
+      return { success: false, error: 'Order was created but could not be retrieved.' };
+    }
 
     return { success: true, order };
   }
 
-  // Order Expiration Handler
-  public expireOrder(orderId: string): boolean {
-    const order = this.orders.get(orderId);
-    if (!order || order.status !== 'pending') return false;
+  async expireOrder(orderId: string): Promise<boolean> {
+    const { data, error } = await supabase.rpc('expire_order', { p_order_id: orderId });
+    if (error) return false;
 
-    // Release reserved inventory
-    for (const item of order.items) {
-      const tt = this.ticketTypes.find((t) => t.id === item.ticketTypeId);
-      if (tt) {
-        tt.availableInventory += item.quantity;
-        tt.reservedCount = Math.max(0, tt.reservedCount - item.quantity);
-      }
+    if (data) {
+      this.logAudit({
+        actor: 'Auto-Expiration Worker',
+        role: 'system',
+        action: 'ORDER_EXPIRED',
+        targetType: 'order',
+        targetId: orderId,
+        details: { reason: '15-minute payment window elapsed' }
+      });
     }
-
-    order.status = 'expired';
-    order.updatedAt = new Date().toISOString();
-
-    this.logAudit({
-      actor: 'Auto-Expiration Worker',
-      role: 'system',
-      action: 'ORDER_EXPIRED',
-      targetType: 'order',
-      targetId: orderId,
-      details: { orderNumber: order.orderNumber, reason: '15-minute payment window elapsed' }
-    });
-
-    return true;
+    return !!data;
   }
 
-  // Mark Order as Paid and Issue Unique Non-Sequential Tickets
-  public markOrderAsPaid(
+  async markOrderAsPaid(
     orderId: string,
     flutterwaveTxId: string,
     rawPaymentData?: any
-  ): { success: boolean; order?: Order; tickets?: Ticket[]; error?: string } {
-    const order = this.orders.get(orderId);
-    if (!order) {
-      return { success: false, error: 'Order not found.' };
-    }
+  ): Promise<{ success: boolean; order?: Order; tickets?: Ticket[]; error?: string }> {
+    const order = await this.getOrder(orderId);
+    if (!order) return { success: false, error: 'Order not found.' };
 
     if (order.status === 'paid') {
-      // Idempotency: Return existing tickets
-      const existingTickets = Array.from(this.tickets.values()).filter(
-        (t) => t.orderId === orderId
-      );
-      return { success: true, order, tickets: existingTickets };
+      const tickets = await this.getTicketsByOrderId(orderId);
+      return { success: true, order, tickets };
     }
-
     if (order.status === 'expired' || order.status === 'cancelled') {
       return { success: false, error: 'Order has expired and cannot be marked as paid.' };
     }
 
-    // Transition inventory from reserved to sold
-    for (const item of order.items) {
-      const tt = this.ticketTypes.find((t) => t.id === item.ticketTypeId);
-      if (tt) {
-        tt.reservedCount = Math.max(0, tt.reservedCount - item.quantity);
-        tt.soldCount += item.quantity;
-      }
-    }
+    const event = await this.getEventDetails();
 
-    order.status = 'paid';
-    order.flutterwaveTxId = flutterwaveTxId;
-    order.updatedAt = new Date().toISOString();
-
-    // Record Payment
-    this.payments.set(orderId, {
-      id: crypto.randomUUID(),
-      orderId,
-      provider: 'flutterwave',
-      transactionRef: order.paymentReference,
-      flwRef: flutterwaveTxId,
-      amount: order.totalAmount,
-      currency: 'NGN',
-      status: 'successful',
-      rawResponse: rawPaymentData,
-      verifiedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString()
-    });
-
-    // Generate individual tickets for each attendee
-    const generatedTickets: Ticket[] = [];
-
-    for (let i = 0; i < order.attendees.length; i++) {
-      const attendee = order.attendees[i];
-      const tt = this.ticketTypes.find((t) => t.id === attendee.ticketTypeId);
-      const prefix = tt?.name === 'VIP' ? 'VIP' : tt?.name === 'Early Bird' ? 'EB' : 'REG';
+    // Build ticket rows in Node (random codes), insert atomically via RPC
+    const ticketRows = order.attendees.map((attendee) => {
+      const prefix = attendee.ticketTypeName === 'VIP' ? 'VIP' : attendee.ticketTypeName === 'Early Bird' ? 'EB' : 'REG';
       const randomSeq = crypto.randomInt(10000, 99999);
       const randomAlpha = crypto.randomBytes(2).toString('hex').toUpperCase();
-      const ticketCode = `SSCA-2026-${prefix}-${randomSeq}${randomAlpha}`;
-      const qrToken = crypto.randomBytes(24).toString('hex');
-
-      const ticket: Ticket = {
+      return {
         id: crypto.randomUUID(),
-        ticketCode,
-        qrToken,
-        orderId: order.id,
-        orderNumber: order.orderNumber,
+        ticketCode: `SSCA-2026-${prefix}-${randomSeq}${randomAlpha}`,
+        qrToken: crypto.randomBytes(24).toString('hex'),
         attendeeId: attendee.id || crypto.randomUUID(),
         attendeeName: attendee.fullName,
         attendeeTitle: attendee.title || 'Mr',
         attendeeGender: attendee.gender || 'male',
         ticketTypeId: attendee.ticketTypeId,
         ticketTypeName: attendee.ticketTypeName,
-        price: attendee.ticketPrice || tt?.price || 0,
-        status: 'issued',
-        createdAt: new Date().toISOString(),
-        eventDetails: {
-          title: this.eventDetails.title,
-          theme: this.eventDetails.theme,
-          eventDate: this.eventDetails.eventDate,
-          eventTime: this.eventDetails.eventTime,
-          dressCode: this.eventDetails.dressCode,
-          venueNotes: this.eventDetails.venueNotes
-        }
+        price:
+          order.items.find((i) => i.ticketTypeId === attendee.ticketTypeId)?.unitPrice ?? 0
       };
+    });
 
-      this.tickets.set(ticket.id, ticket);
-      generatedTickets.push(ticket);
+    const { data: rpcResult, error } = await supabase.rpc('mark_order_paid', {
+      p_order_id: orderId,
+      p_tx_id: flutterwaveTxId,
+      p_raw_response: rawPaymentData || {},
+      p_tickets: ticketRows
+    });
+
+    if (error || !rpcResult?.success) {
+      return { success: false, error: error?.message || rpcResult?.error || 'Failed to issue tickets.' };
     }
+
+    const tickets = (rpcResult.tickets || []).map((row: any) => mapTicket(row, order.orderNumber, event));
 
     this.logAudit({
       actor: order.buyerEmail,
@@ -419,252 +380,258 @@ class DatabaseStore {
       action: 'PAYMENT_VERIFIED_TICKETS_ISSUED',
       targetType: 'order',
       targetId: order.id,
-      details: {
-        orderNumber: order.orderNumber,
-        amount: order.totalAmount,
-        ticketCount: generatedTickets.length,
-        txId: flutterwaveTxId
-      }
+      details: { orderNumber: order.orderNumber, amount: order.totalAmount, ticketCount: tickets.length, txId: flutterwaveTxId }
     });
 
-    return { success: true, order, tickets: generatedTickets };
+    const updatedOrder = await this.getOrder(orderId);
+    return { success: true, order: updatedOrder, tickets };
   }
 
-  // Get Order By ID or Reference
-  public getOrder(orderIdOrRef: string): Order | undefined {
-    if (this.orders.has(orderIdOrRef)) {
-      return this.orders.get(orderIdOrRef);
-    }
-    return Array.from(this.orders.values()).find(
-      (o) => o.orderNumber === orderIdOrRef || o.paymentReference === orderIdOrRef
-    );
+  async getOrder(orderIdOrRef: string): Promise<Order | undefined> {
+    let query = supabase.from('orders').select('*');
+    // UUID lookup vs order-number/payment-ref lookup
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderIdOrRef);
+    const { data, error } = isUuid
+      ? await query.eq('id', orderIdOrRef).maybeSingle()
+      : await query.or(`order_number.eq.${orderIdOrRef},payment_reference.eq.${orderIdOrRef}`).maybeSingle();
+
+    if (error || !data) return undefined;
+
+    const [{ data: itemRows }, { data: attendeeRows }] = await Promise.all([
+      supabase.from('order_items').select('*').eq('order_id', data.id),
+      supabase.from('attendees').select('*').eq('order_id', data.id)
+    ]);
+
+    return mapOrder(data, (itemRows || []).map(mapOrderItem), (attendeeRows || []).map(mapAttendee));
   }
 
-  // Get All Orders for Admin
-  public getAllOrders(): Order[] {
-    return Array.from(this.orders.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-  }
+  async getAllOrders(): Promise<Order[]> {
+    const { data, error } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
+    if (error || !data) return [];
 
-  // Get Orders By Buyer Email
-  public getOrdersByEmail(email: string): Order[] {
-    const cleanEmail = email.trim().toLowerCase();
-    return Array.from(this.orders.values()).filter(
-      (o) => o.buyerEmail.toLowerCase() === cleanEmail && o.status === 'paid'
-    );
-  }
+    const orderIds = data.map((o) => o.id);
+    const [{ data: allItems }, { data: allAttendees }] = await Promise.all([
+      supabase.from('order_items').select('*').in('order_id', orderIds.length ? orderIds : ['00000000-0000-0000-0000-000000000000']),
+      supabase.from('attendees').select('*').in('order_id', orderIds.length ? orderIds : ['00000000-0000-0000-0000-000000000000'])
+    ]);
 
-  // Get Tickets By Order ID
-  public getTicketsByOrderId(orderId: string): Ticket[] {
-    return Array.from(this.tickets.values()).filter((t) => t.orderId === orderId);
-  }
-
-  // Get Ticket by ID or Token or Code
-  public getTicketByIdOrToken(tokenOrCode: string): Ticket | undefined {
-    return (
-      this.tickets.get(tokenOrCode) ||
-      Array.from(this.tickets.values()).find(
-        (t) =>
-          t.qrToken === tokenOrCode ||
-          t.ticketCode.toUpperCase() === tokenOrCode.trim().toUpperCase()
+    return data.map((row) =>
+      mapOrder(
+        row,
+        (allItems || []).filter((i: any) => i.order_id === row.id).map(mapOrderItem),
+        (allAttendees || []).filter((a: any) => a.order_id === row.id).map(mapAttendee)
       )
     );
   }
 
-  // Get All Tickets for Admin
-  public getAllTickets(): Ticket[] {
-    return Array.from(this.tickets.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  async getOrdersByEmail(email: string): Promise<Order[]> {
+    const cleanEmail = email.trim().toLowerCase();
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('buyer_email', cleanEmail)
+      .eq('status', 'paid')
+      .order('created_at', { ascending: false });
+    if (error || !data) return [];
+
+    const orderIds = data.map((o) => o.id);
+    const [{ data: allItems }, { data: allAttendees }] = await Promise.all([
+      supabase.from('order_items').select('*').in('order_id', orderIds.length ? orderIds : ['00000000-0000-0000-0000-000000000000']),
+      supabase.from('attendees').select('*').in('order_id', orderIds.length ? orderIds : ['00000000-0000-0000-0000-000000000000'])
+    ]);
+
+    return data.map((row) =>
+      mapOrder(
+        row,
+        (allItems || []).filter((i: any) => i.order_id === row.id).map(mapOrderItem),
+        (allAttendees || []).filter((a: any) => a.order_id === row.id).map(mapAttendee)
+      )
     );
   }
 
-  // Atomic Check-In Verification (Safe against race conditions)
-  public checkInTicket(
-    identifier: string, // qrToken or ticketCode
+  // -------------------------------------------------------------------------
+  // Tickets
+  // -------------------------------------------------------------------------
+
+  async getTicketsByOrderId(orderId: string): Promise<Ticket[]> {
+    const [{ data: order }, event] = await Promise.all([
+      supabase.from('orders').select('order_number').eq('id', orderId).maybeSingle(),
+      this.getEventDetails()
+    ]);
+    const { data, error } = await supabase.from('tickets').select('*').eq('order_id', orderId);
+    if (error || !data) return [];
+    return data.map((row) => mapTicket(row, order?.order_number || '', event));
+  }
+
+  async getTicketByIdOrToken(tokenOrCode: string): Promise<Ticket | undefined> {
+    const clean = tokenOrCode.trim();
+    const { data, error } = await supabase
+      .from('tickets')
+      .select('*')
+      .or(`qr_token.eq.${clean},id.eq.${clean}`)
+      .maybeSingle();
+
+    let row = data;
+    if (!row) {
+      // Fall back to case-insensitive ticket code match
+      const { data: byCode } = await supabase
+        .from('tickets')
+        .select('*')
+        .ilike('ticket_code', clean)
+        .maybeSingle();
+      row = byCode;
+    }
+    if (!row) return undefined;
+
+    const [{ data: order }, event] = await Promise.all([
+      supabase.from('orders').select('order_number').eq('id', row.order_id).maybeSingle(),
+      this.getEventDetails()
+    ]);
+    return mapTicket(row, order?.order_number || '', event);
+  }
+
+  async getAllTickets(): Promise<Ticket[]> {
+    const [{ data }, event] = await Promise.all([
+      supabase.from('tickets').select('*, orders(order_number)').order('created_at', { ascending: false }),
+      this.getEventDetails()
+    ]);
+    if (!data) return [];
+    return data.map((row: any) => mapTicket(row, row.orders?.order_number || '', event));
+  }
+
+  async updateAttendee(
+    ticketId: string,
+    updates: { attendeeName?: string; attendeeTitle?: string },
+    actor = 'Super Admin'
+  ): Promise<Ticket | null> {
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (updates.attendeeName) patch.attendee_name = updates.attendeeName;
+    if (updates.attendeeTitle) patch.attendee_title = updates.attendeeTitle;
+
+    const { data, error } = await supabase.from('tickets').update(patch).eq('id', ticketId).select().single();
+    if (error || !data) return null;
+
+    this.logAudit({
+      actor,
+      role: 'super_admin',
+      action: 'ATTENDEE_DETAILS_UPDATED',
+      targetType: 'ticket',
+      targetId: ticketId,
+      details: updates
+    });
+
+    const [{ data: order }, event] = await Promise.all([
+      supabase.from('orders').select('order_number').eq('id', data.order_id).maybeSingle(),
+      this.getEventDetails()
+    ]);
+    return mapTicket(data, order?.order_number || '', event);
+  }
+
+  // -------------------------------------------------------------------------
+  // Check-In (atomic via RPC — prevents double check-in race conditions)
+  // -------------------------------------------------------------------------
+
+  async checkInTicket(
+    identifier: string,
     staffUser: { id: string; name: string },
     mode: 'online' | 'offline_sync' = 'online',
     deviceInfo = 'Scanner Device'
-  ): {
-    status: 'success' | 'already_used' | 'invalid';
-    message: string;
-    ticket?: Ticket;
-    scannedAt?: string;
-  } {
-    const cleanId = identifier.trim();
-    const ticket = this.getTicketByIdOrToken(cleanId);
-
-    if (!ticket) {
-      return {
-        status: 'invalid',
-        message: 'Invalid Ticket. No record found for this QR code or Ticket ID.'
-      };
-    }
-
-    if (ticket.status === 'checked_in') {
-      return {
-        status: 'already_used',
-        message: `Ticket already used. Checked in at ${new Date(
-          ticket.checkedInAt || ''
-        ).toLocaleTimeString()} by ${ticket.checkedInBy || 'Staff'}.`,
-        ticket
-      };
-    }
-
-    if (ticket.status === 'invalidated') {
-      return {
-        status: 'invalid',
-        message: 'This ticket has been revoked or invalidated by administration.',
-        ticket
-      };
-    }
-
-    // Atomic update
-    const scannedAt = new Date().toISOString();
-    ticket.status = 'checked_in';
-    ticket.checkedInAt = scannedAt;
-    ticket.checkedInBy = staffUser.name;
-
-    const checkInRecord: CheckInRecord = {
-      id: crypto.randomUUID(),
-      ticketId: ticket.id,
-      ticketCode: ticket.ticketCode,
-      attendeeName: ticket.attendeeName,
-      ticketTypeName: ticket.ticketTypeName,
-      staffId: staffUser.id,
-      staffName: staffUser.name,
-      mode,
-      scannedAt,
-      deviceInfo
-    };
-
-    this.checkIns.push(checkInRecord);
-
-    this.logAudit({
-      actor: staffUser.name,
-      role: 'checkin_staff',
-      action: 'TICKET_CHECKED_IN',
-      targetType: 'ticket',
-      targetId: ticket.id,
-      details: {
-        ticketCode: ticket.ticketCode,
-        attendeeName: ticket.attendeeName,
-        mode,
-        scannedAt
-      }
+  ): Promise<{ status: 'success' | 'already_used' | 'invalid'; message: string; ticket?: Ticket; scannedAt?: string }> {
+    const { data, error } = await supabase.rpc('check_in_ticket', {
+      p_identifier: identifier.trim(),
+      p_staff_id: staffUser.id,
+      p_staff_name: staffUser.name,
+      p_mode: mode,
+      p_device_info: deviceInfo
     });
 
-    return {
-      status: 'success',
-      message: `Welcome, ${ticket.attendeeTitle} ${ticket.attendeeName}! Check-in verified.`,
-      ticket,
-      scannedAt
-    };
+    if (error || !data) {
+      return { status: 'invalid', message: 'Unable to process check-in. Please try again.' };
+    }
+
+    if (data.status === 'success') {
+      this.logAudit({
+        actor: staffUser.name,
+        role: 'checkin_staff',
+        action: 'TICKET_CHECKED_IN',
+        targetType: 'ticket',
+        targetId: data.ticket?.id,
+        details: { ticketCode: data.ticket?.ticket_code, mode }
+      });
+    }
+
+    let ticket: Ticket | undefined;
+    if (data.ticket) {
+      const [{ data: order }, event] = await Promise.all([
+        supabase.from('orders').select('order_number').eq('id', data.ticket.order_id).maybeSingle(),
+        this.getEventDetails()
+      ]);
+      ticket = mapTicket(data.ticket, order?.order_number || '', event);
+    }
+
+    return { status: data.status, message: data.message, ticket, scannedAt: data.scannedAt };
   }
 
-  // Check-In Manifest for Offline Sync
-  public getOfflineManifest(): {
-    syncTimestamp: string;
-    tickets: {
-      id: string;
-      ticketCode: string;
-      qrToken: string;
-      attendeeName: string;
-      attendeeTitle: string;
-      ticketTypeName: string;
-      status: TicketStatus;
-      checkedInAt?: string;
-    }[];
-  } {
+  async getOfflineManifest(): Promise<{ syncTimestamp: string; tickets: any[] }> {
+    const { data } = await supabase
+      .from('tickets')
+      .select('id, ticket_code, qr_token, attendee_name, attendee_title, ticket_type_name, status, checked_in_at');
     return {
       syncTimestamp: new Date().toISOString(),
-      tickets: Array.from(this.tickets.values()).map((t) => ({
+      tickets: (data || []).map((t) => ({
         id: t.id,
-        ticketCode: t.ticketCode,
-        qrToken: t.qrToken,
-        attendeeName: t.attendeeName,
-        attendeeTitle: t.attendeeTitle,
-        ticketTypeName: t.ticketTypeName,
+        ticketCode: t.ticket_code,
+        qrToken: t.qr_token,
+        attendeeName: t.attendee_name,
+        attendeeTitle: t.attendee_title,
+        ticketTypeName: t.ticket_type_name,
         status: t.status,
-        checkedInAt: t.checkedInAt
+        checkedInAt: t.checked_in_at
       }))
     };
   }
 
-  // Process Batch Offline Check-Ins
-  public processBatchCheckIns(
-    items: {
-      qrTokenOrCode: string;
-      scannedAt: string;
-      staffId: string;
-      staffName: string;
-    }[]
-  ): { synced: number; conflicts: number; results: any[] } {
+  async processBatchCheckIns(
+    items: { qrTokenOrCode: string; scannedAt: string; staffId: string; staffName: string }[]
+  ): Promise<{ synced: number; conflicts: number; results: any[] }> {
     let synced = 0;
     let conflicts = 0;
     const results: any[] = [];
 
     for (const item of items) {
-      const ticket = this.getTicketByIdOrToken(item.qrTokenOrCode);
-      if (!ticket) {
+      const result = await this.checkInTicket(item.qrTokenOrCode, { id: item.staffId, name: item.staffName }, 'offline_sync');
+      if (result.status === 'success') {
+        synced++;
+        results.push({ id: item.qrTokenOrCode, status: 'success' });
+      } else {
         conflicts++;
-        results.push({ id: item.qrTokenOrCode, status: 'invalid' });
-        continue;
+        results.push({ id: item.qrTokenOrCode, status: result.status, checkedInAt: result.ticket?.checkedInAt });
       }
-
-      if (ticket.status === 'checked_in') {
-        conflicts++;
-        results.push({
-          id: item.qrTokenOrCode,
-          status: 'already_used',
-          checkedInAt: ticket.checkedInAt
-        });
-        continue;
-      }
-
-      // Safe update
-      ticket.status = 'checked_in';
-      ticket.checkedInAt = item.scannedAt || new Date().toISOString();
-      ticket.checkedInBy = item.staffName;
-
-      this.checkIns.push({
-        id: crypto.randomUUID(),
-        ticketId: ticket.id,
-        ticketCode: ticket.ticketCode,
-        attendeeName: ticket.attendeeName,
-        ticketTypeName: ticket.ticketTypeName,
-        staffId: item.staffId,
-        staffName: item.staffName,
-        mode: 'offline_sync',
-        scannedAt: ticket.checkedInAt
-      });
-
-      synced++;
-      results.push({ id: item.qrTokenOrCode, status: 'success' });
     }
 
     return { synced, conflicts, results };
   }
 
-  // Get Admin Overview Stats
-  public getAdminStats(): AdminStats {
-    const ordersList = Array.from(this.orders.values());
-    const ticketsList = Array.from(this.tickets.values());
+  // -------------------------------------------------------------------------
+  // Admin Stats / Audit
+  // -------------------------------------------------------------------------
 
-    const paidOrders = ordersList.filter((o) => o.status === 'paid');
+  async getAdminStats(): Promise<AdminStats> {
+    const [ticketTypes, orders, tickets, { data: recentCheckIns }] = await Promise.all([
+      this.getTicketTypes(),
+      this.getAllOrders(),
+      this.getAllTickets(),
+      supabase.from('check_ins').select('*').order('scanned_at', { ascending: false }).limit(15)
+    ]);
+
+    const paidOrders = orders.filter((o) => o.status === 'paid');
     const totalRevenue = paidOrders.reduce((sum, o) => sum + o.totalAmount, 0);
+    const totalTicketsSold = ticketTypes.reduce((sum, tt) => sum + tt.soldCount, 0);
+    const totalTicketsRemaining = ticketTypes.reduce((sum, tt) => sum + tt.availableInventory, 0);
+    const checkedInCount = tickets.filter((t) => t.status === 'checked_in').length;
+    const checkInPercentage = tickets.length > 0 ? Math.round((checkedInCount / tickets.length) * 100) : 0;
 
-    const totalTicketsSold = this.ticketTypes.reduce((sum, tt) => sum + tt.soldCount, 0);
-    const totalTicketsRemaining = this.ticketTypes.reduce(
-      (sum, tt) => sum + tt.availableInventory,
-      0
-    );
-
-    const checkedInCount = ticketsList.filter((t) => t.status === 'checked_in').length;
-    const checkInPercentage =
-      ticketsList.length > 0 ? Math.round((checkedInCount / ticketsList.length) * 100) : 0;
-
-    const revenueByTicketType = this.ticketTypes.map((tt) => ({
+    const revenueByTicketType = ticketTypes.map((tt) => ({
       ticketTypeName: tt.name,
       soldCount: tt.soldCount,
       revenue: tt.soldCount * tt.price,
@@ -673,63 +640,162 @@ class DatabaseStore {
     }));
 
     const ordersByStatus: Record<any, number> = {
-      pending: ordersList.filter((o) => o.status === 'pending').length,
+      pending: orders.filter((o) => o.status === 'pending').length,
       paid: paidOrders.length,
-      failed: ordersList.filter((o) => o.status === 'failed').length,
-      expired: ordersList.filter((o) => o.status === 'expired').length,
-      cancelled: ordersList.filter((o) => o.status === 'cancelled').length
+      failed: orders.filter((o) => o.status === 'failed').length,
+      expired: orders.filter((o) => o.status === 'expired').length,
+      cancelled: orders.filter((o) => o.status === 'cancelled').length
     };
 
     return {
       totalRevenue,
       totalTicketsSold,
       totalTicketsRemaining,
-      totalOrders: ordersList.length,
-      totalAttendees: ticketsList.length,
+      totalOrders: orders.length,
+      totalAttendees: tickets.length,
       totalCheckedIn: checkedInCount,
       checkInPercentage,
       revenueByTicketType,
-      recentOrders: ordersList.slice(0, 10),
-      recentCheckIns: this.checkIns.slice(-15).reverse(),
+      recentOrders: orders.slice(0, 10),
+      recentCheckIns: (recentCheckIns || []).map(mapCheckIn),
       ordersByStatus
     };
   }
 
-  // Get Audit Logs
-  public getAuditLogs(): AuditLog[] {
-    return [...this.auditLogs].reverse();
+  async getAuditLogs(): Promise<AuditLog[]> {
+    const { data } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(500);
+    return (data || []).map(mapAuditLog);
   }
 
-  public logAudit(entry: Omit<AuditLog, 'id' | 'createdAt'>) {
-    this.auditLogs.push({
-      ...entry,
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString()
+  logAudit(entry: Omit<AuditLog, 'id' | 'createdAt'>): void {
+    // Fire-and-forget — never block the request path on an audit log write.
+    supabase
+      .from('audit_logs')
+      .insert({
+        actor: entry.actor,
+        role: entry.role,
+        action: entry.action,
+        target_type: entry.targetType,
+        target_id: entry.targetId || null,
+        details: entry.details || null,
+        ip_address: entry.ipAddress || null
+      })
+      .then(({ error }) => {
+        if (error) console.error('Failed to write audit log:', error.message);
+      });
+  }
+
+  // -------------------------------------------------------------------------
+  // Sessions (real, revocable login tokens)
+  // -------------------------------------------------------------------------
+
+  async createSession(role: 'admin' | 'staff', displayName: string, hoursValid = 12): Promise<string> {
+    const token = generateSessionToken();
+    const expiresAt = new Date(Date.now() + hoursValid * 60 * 60 * 1000).toISOString();
+    const { error } = await supabase.from('admin_sessions').insert({
+      token_hash: hashToken(token),
+      role,
+      display_name: displayName,
+      expires_at: expiresAt
     });
+    if (error) throw new Error('Failed to create session: ' + error.message);
+    return token;
   }
 
-  // Update Attendee
-  public updateAttendee(
-    ticketId: string,
-    updates: { attendeeName?: string; attendeeTitle?: string },
-    actor = 'Super Admin'
-  ): Ticket | null {
-    const ticket = this.tickets.get(ticketId);
-    if (!ticket) return null;
+  async revokeSession(token: string): Promise<void> {
+    await supabase.from('admin_sessions').delete().eq('token_hash', hashToken(token));
+  }
 
-    if (updates.attendeeName) ticket.attendeeName = updates.attendeeName;
-    if (updates.attendeeTitle) ticket.attendeeTitle = updates.attendeeTitle;
+  // -------------------------------------------------------------------------
+  // Payment Settings (encrypted Flutterwave keys, managed via admin dashboard)
+  // -------------------------------------------------------------------------
+
+  /** Public-safe view for the admin dashboard — never includes decrypted secrets. */
+  async getPaymentSettingsStatus(): Promise<{
+    isConfigured: boolean;
+    publicKeyPreview: string | null;
+    updatedAt: string | null;
+    updatedBy: string | null;
+  }> {
+    const { data } = await supabase.from('payment_settings').select('*').eq('id', true).maybeSingle();
+    if (!data) return { isConfigured: false, publicKeyPreview: null, updatedAt: null, updatedBy: null };
+    return {
+      isConfigured: !!data.is_configured,
+      publicKeyPreview: data.flutterwave_public_key ? maskSecret(data.flutterwave_public_key, 6) : null,
+      updatedAt: data.updated_at,
+      updatedBy: data.updated_by
+    };
+  }
+
+  /** SERVER-ONLY — decrypted keys for actually calling Flutterwave. Never expose via any API response. */
+  async getDecryptedPaymentSettings(): Promise<{ publicKey: string; secretKey: string; secretHash: string } | null> {
+    const { data } = await supabase.from('payment_settings').select('*').eq('id', true).maybeSingle();
+    if (!data || !data.is_configured || !data.flutterwave_secret_key_encrypted) return null;
+    try {
+      return {
+        publicKey: data.flutterwave_public_key || '',
+        secretKey: decryptSecret(data.flutterwave_secret_key_encrypted),
+        secretHash: data.flutterwave_secret_hash_encrypted ? decryptSecret(data.flutterwave_secret_hash_encrypted) : ''
+      };
+    } catch (err) {
+      console.error('Failed to decrypt payment settings — check SETTINGS_ENCRYPTION_KEY:', err);
+      return null;
+    }
+  }
+
+  async savePaymentSettings(
+    input: { publicKey: string; secretKey: string; secretHash?: string },
+    actor: string
+  ): Promise<void> {
+    if (!input.publicKey?.startsWith('FLWPUBK')) {
+      throw new Error('That does not look like a valid Flutterwave public key (should start with FLWPUBK).');
+    }
+    if (!input.secretKey?.startsWith('FLWSECK')) {
+      throw new Error('That does not look like a valid Flutterwave secret key (should start with FLWSECK).');
+    }
+
+    const { error } = await supabase
+      .from('payment_settings')
+      .update({
+        flutterwave_public_key: input.publicKey.trim(),
+        flutterwave_secret_key_encrypted: encryptSecret(input.secretKey.trim()),
+        flutterwave_secret_hash_encrypted: input.secretHash ? encryptSecret(input.secretHash.trim()) : null,
+        is_configured: true,
+        updated_by: actor,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', true);
+
+    if (error) throw new Error('Failed to save payment settings: ' + error.message);
 
     this.logAudit({
       actor,
       role: 'super_admin',
-      action: 'ATTENDEE_DETAILS_UPDATED',
-      targetType: 'ticket',
-      targetId: ticket.id,
-      details: updates
+      action: 'PAYMENT_SETTINGS_UPDATED',
+      targetType: 'payment_settings',
+      details: { publicKeyPreview: maskSecret(input.publicKey, 6) }
     });
+  }
 
-    return { ...ticket };
+  async clearPaymentSettings(actor: string): Promise<void> {
+    await supabase
+      .from('payment_settings')
+      .update({
+        flutterwave_public_key: null,
+        flutterwave_secret_key_encrypted: null,
+        flutterwave_secret_hash_encrypted: null,
+        is_configured: false,
+        updated_by: actor,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', true);
+
+    this.logAudit({
+      actor,
+      role: 'super_admin',
+      action: 'PAYMENT_SETTINGS_CLEARED',
+      targetType: 'payment_settings'
+    });
   }
 }
 
