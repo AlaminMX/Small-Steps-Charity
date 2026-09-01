@@ -13,6 +13,7 @@ import {
 } from './server/payment';
 import { sendPaymentSuccessAndTicketsEmail } from './server/email';
 import { requireAdmin, requireAuth, AuthedRequest } from './server/authMiddleware';
+import { loginRateLimit } from './server/rateLimiter';
 
 // Fail loudly at startup instead of silently falling back to a public
 // default password baked into the repo.
@@ -188,7 +189,7 @@ async function startServer() {
   // Issues a REAL session token, stored (hashed) in admin_sessions and
   // checked by requireAuth/requireAdmin on every protected route below.
 
-  app.post('/api/auth/login', async (req: Request, res: Response) => {
+  app.post('/api/auth/login', loginRateLimit, async (req: Request, res: Response) => {
     try {
       const { role, password, passcode, staffName, email } = req.body;
       const pass = (password || passcode || '').toString().trim();
@@ -222,7 +223,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/admin-login', async (req: Request, res: Response) => {
+  app.post('/api/auth/admin-login', loginRateLimit, async (req: Request, res: Response) => {
     try {
       const { email, password, role } = req.body;
       const pass = (password || '').toString().trim();
