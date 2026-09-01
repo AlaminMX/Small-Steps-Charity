@@ -1,127 +1,140 @@
-import crypto from 'crypto';
 import { Order } from '../src/types';
 import { db } from './db';
 import { sendPaymentSuccessAndTicketsEmail } from './email';
 
-const FLUTTERWAVE_SECRET_KEY = process.env.FLUTTERWAVE_SECRET_KEY || '';
-const FLUTTERWAVE_SECRET_HASH = process.env.FLUTTERWAVE_SECRET_HASH || 'smallsteps_webhook_secret_hash';
+// Simulation mode is ONLY for local development, and only when you explicitly
+// opt in — it can NEVER be triggered by anything a client sends. This is the
+// fix for the old bug where sending transactionId="SIM_SUCCESS" (or omitting
+// it) would silently issue free tickets in production.
+const ALLOW_PAYMENT_SIMULATION = process.env.ALLOW_PAYMENT_SIMULATION === 'true' && process.env.NODE_ENV !== 'production';
 
 export interface FlutterwaveInitResponse {
   status: string;
   message: string;
-  data?: {
-    link: string;
-  };
+  data?: { link: string };
 }
 
 /**
- * Initialize Flutterwave Hosted Payment Link or return standard checkout data
+ * Initialize Flutterwave Hosted Payment Link.
  */
 export async function initializeFlutterwavePayment(
   order: Order,
   redirectUrl: string
 ): Promise<{ success: boolean; paymentLink?: string; error?: string }> {
+  const settings = await db.getDecryptedPaymentSettings();
+
+  if (!settings) {
+    if (ALLOW_PAYMENT_SIMULATION) {
+      return { success: true, paymentLink: `/checkout/payment?orderId=${order.id}&ref=${order.paymentReference}` };
+    }
+    return {
+      success: false,
+      error: 'Payment processing is not yet configured. Please contact the event organizer.'
+    };
+  }
+
   try {
-    // If secret key is provided, invoke Flutterwave standard hosted link API
-    if (FLUTTERWAVE_SECRET_KEY && FLUTTERWAVE_SECRET_KEY.startsWith('FLWSECK')) {
-      const payload = {
-        tx_ref: order.paymentReference,
-        amount: order.totalAmount,
-        currency: 'NGN',
-        redirect_url: redirectUrl,
-        customer: {
-          email: order.buyerEmail,
-          phonenumber: order.buyerPhone,
-          name: order.buyerName
-        },
-        customizations: {
-          title: 'Small Steps Charity Initiative',
-          description: `Tickets for ${order.items.map((i) => `${i.quantity}x ${i.ticketTypeName}`).join(', ')}`,
-          logo: 'https://smallstepsinitiative.org/assets/logo.png'
-        },
-        meta: {
-          orderId: order.id,
-          orderNumber: order.orderNumber
-        }
-      };
-
-      const response = await fetch('https://api.flutterwave.com/v3/payments', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${FLUTTERWAVE_SECRET_KEY}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-
-      const json = (await response.json()) as FlutterwaveInitResponse;
-
-      if (response.ok && json.status === 'success' && json.data?.link) {
-        return { success: true, paymentLink: json.data.link };
+    const payload = {
+      tx_ref: order.paymentReference,
+      amount: order.totalAmount,
+      currency: 'NGN',
+      redirect_url: redirectUrl,
+      customer: {
+        email: order.buyerEmail,
+        phonenumber: order.buyerPhone,
+        name: order.buyerName
+      },
+      customizations: {
+        title: 'Small Steps Charity Initiative',
+        description: `Tickets for ${order.items.map((i) => `${i.quantity}x ${i.ticketTypeName}`).join(', ')}`,
+        logo: 'https://smallstepsinitiative.org/assets/logo.png'
+      },
+      meta: {
+        orderId: order.id,
+        orderNumber: order.orderNumber
       }
+    };
 
-      console.warn('Flutterwave direct API response not successful, falling back to app-guided checkout:', json);
+    const response = await fetch('https://api.flutterwave.com/v3/payments', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${settings.secretKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const json = (await response.json()) as FlutterwaveInitResponse;
+
+    if (response.ok && json.status === 'success' && json.data?.link) {
+      return { success: true, paymentLink: json.data.link };
     }
 
-    // Return the internal verification checkout route if direct link is not configured
-    return {
-      success: true,
-      paymentLink: `/checkout/payment?orderId=${order.id}&ref=${order.paymentReference}`
-    };
+    console.warn('Flutterwave direct API response not successful:', json);
+    return { success: false, error: json.message || 'Unable to start payment. Please try again.' };
   } catch (err: any) {
     console.error('Error initializing Flutterwave payment:', err);
-    return {
-      success: true,
-      paymentLink: `/checkout/payment?orderId=${order.id}&ref=${order.paymentReference}`
-    };
+    return { success: false, error: 'Unable to reach the payment gateway. Please try again.' };
   }
 }
 
 /**
- * Verify Transaction with Flutterwave API server-side
+ * Verify Transaction with Flutterwave API server-side.
+ *
+ * SECURITY: `transactionIdOrRef` MUST be a real Flutterwave transaction ID.
+ * There is no "SIM_" bypass here anymore — every verification (outside of
+ * explicit local-dev simulation mode) makes a real server-to-server call to
+ * Flutterwave and cross-checks amount, currency, and tx_ref before issuing
+ * a single ticket.
  */
 export async function verifyFlutterwaveTransaction(
-  transactionIdOrRef: string,
+  transactionId: string | undefined,
   orderId: string
 ): Promise<{ success: boolean; message: string; tickets?: any[] }> {
   try {
-    const order = db.getOrder(orderId);
+    const order = await db.getOrder(orderId);
     if (!order) {
       return { success: false, message: 'Order not found.' };
     }
 
     if (order.status === 'paid') {
-      const existingTickets = db.getTicketsByOrderId(order.id);
+      const existingTickets = await db.getTicketsByOrderId(order.id);
       return { success: true, message: 'Payment already verified.', tickets: existingTickets };
     }
 
-    // Check expiration
     const now = new Date().getTime();
     if (now > new Date(order.expiresAt).getTime()) {
-      db.expireOrder(order.id);
+      await db.expireOrder(order.id);
       return { success: false, message: 'Order expired. 15-minute window has elapsed.' };
     }
 
+    const settings = await db.getDecryptedPaymentSettings();
+
     let isVerified = false;
-    let verifiedAmount = order.totalAmount;
-    let verifiedTxId = transactionIdOrRef;
+    let verifiedTxId = transactionId || '';
     let rawData: any = null;
 
-    // Call Flutterwave Verification API if real key is configured
-    if (
-      FLUTTERWAVE_SECRET_KEY &&
-      FLUTTERWAVE_SECRET_KEY.startsWith('FLWSECK') &&
-      !transactionIdOrRef.startsWith('SIM_')
-    ) {
+    if (!settings) {
+      if (ALLOW_PAYMENT_SIMULATION) {
+        isVerified = true;
+        verifiedTxId = `SIM-DEV-${Date.now()}`;
+        rawData = { simulated: true, note: 'ALLOW_PAYMENT_SIMULATION dev mode only' };
+      } else {
+        return { success: false, message: 'Payment processing is not yet configured. Please contact the event organizer.' };
+      }
+    } else {
+      if (!transactionId) {
+        return { success: false, message: 'Missing payment transaction reference.' };
+      }
+
       try {
-        const verifyUrl = `https://api.flutterwave.com/v3/transactions/${transactionIdOrRef}/verify`;
+        const verifyUrl = `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(transactionId)}/verify`;
         const res = await fetch(verifyUrl, {
           headers: {
-            Authorization: `Bearer ${FLUTTERWAVE_SECRET_KEY}`,
+            Authorization: `Bearer ${settings.secretKey}`,
             'Content-Type': 'application/json'
           }
         });
-
         const data = await res.json();
         rawData = data;
 
@@ -131,56 +144,36 @@ export async function verifyFlutterwaveTransaction(
           data.data &&
           data.data.status === 'successful' &&
           data.data.currency === 'NGN' &&
-          data.data.amount >= order.totalAmount &&
+          Number(data.data.amount) >= order.totalAmount &&
           data.data.tx_ref === order.paymentReference
         ) {
           isVerified = true;
-          verifiedAmount = data.data.amount;
           verifiedTxId = String(data.data.id);
         } else {
-          return {
-            success: false,
-            message: data.message || 'Payment verification failed with Flutterwave.'
-          };
+          return { success: false, message: data.message || 'Payment verification failed with Flutterwave.' };
         }
       } catch (fwErr: any) {
         console.error('Flutterwave verification call failed:', fwErr);
         return { success: false, message: 'Unable to communicate with payment gateway.' };
       }
-    } else {
-      // In sandbox / testing mode or direct simulator mode
-      isVerified = true;
-      verifiedTxId = `FLW-TX-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-      rawData = {
-        simulated: true,
-        amount: order.totalAmount,
-        currency: 'NGN',
-        status: 'successful',
-        tx_ref: order.paymentReference
-      };
     }
 
-    if (isVerified) {
-      const result = db.markOrderAsPaid(order.id, verifiedTxId, rawData);
-      if (!result.success) {
-        return { success: false, message: result.error || 'Failed to issue tickets.' };
-      }
-
-      // Dispatch Resend Email asynchronously
-      if (result.tickets && result.tickets.length > 0) {
-        sendPaymentSuccessAndTicketsEmail(order, result.tickets).catch((err) =>
-          console.error('Failed to send tickets email:', err)
-        );
-      }
-
-      return {
-        success: true,
-        message: 'Payment verified successfully. Tickets issued.',
-        tickets: result.tickets
-      };
+    if (!isVerified) {
+      return { success: false, message: 'Payment verification failed.' };
     }
 
-    return { success: false, message: 'Payment verification failed.' };
+    const result = await db.markOrderAsPaid(order.id, verifiedTxId, rawData);
+    if (!result.success) {
+      return { success: false, message: result.error || 'Failed to issue tickets.' };
+    }
+
+    if (result.tickets && result.tickets.length > 0) {
+      sendPaymentSuccessAndTicketsEmail(result.order || order, result.tickets).catch((err) =>
+        console.error('Failed to send tickets email:', err)
+      );
+    }
+
+    return { success: true, message: 'Payment verified successfully. Tickets issued.', tickets: result.tickets };
   } catch (error: any) {
     console.error('Error verifying transaction:', error);
     return { success: false, message: error.message || 'Server verification error' };
@@ -188,23 +181,29 @@ export async function verifyFlutterwaveTransaction(
 }
 
 /**
- * Handle Flutterwave Webhook securely with secret hash
+ * Handle Flutterwave Webhook securely with secret hash comparison.
  */
 export async function handleFlutterwaveWebhook(
   signature: string | undefined,
   body: any
 ): Promise<{ success: boolean; message: string }> {
-  // Validate signature if configured
-  if (FLUTTERWAVE_SECRET_HASH && signature && signature !== FLUTTERWAVE_SECRET_HASH) {
+  const settings = await db.getDecryptedPaymentSettings();
+
+  if (!settings || !settings.secretHash) {
+    console.warn('Webhook received but no secret hash is configured — rejecting.');
+    return { success: false, message: 'Webhook not configured.' };
+  }
+
+  if (!signature || signature !== settings.secretHash) {
     return { success: false, message: 'Invalid webhook signature.' };
   }
 
-  const { event, data } = body;
+  const { event, data } = body || {};
   if (event === 'charge.completed' && data && data.status === 'successful') {
     const txRef = data.tx_ref;
-    const order = db.getOrder(txRef);
+    const order = await db.getOrder(txRef);
     if (order) {
-      await verifyFlutterwaveTransaction(String(data.id || txRef), order.id);
+      await verifyFlutterwaveTransaction(String(data.id || ''), order.id);
       return { success: true, message: 'Webhook processed successfully.' };
     }
   }
