@@ -105,9 +105,11 @@ export const Navigation: React.FC<NavigationProps> = ({
             className="flex items-center gap-3 text-left group focus:outline-none cursor-pointer"
             id="nav-brand-btn"
           >
-            <div className="w-10 h-10 rounded-[2px] bg-[#250F18] flex items-center justify-center text-[#C8A251] font-serif text-lg font-bold transition-all shadow-inner">
-              SS
-            </div>
+            <img
+              src="/logo-round.png"
+              alt="Small Steps Charity Initiative"
+              className="w-10 h-10 rounded-full shadow-inner shrink-0"
+            />
             <div>
               <span className="block text-[11px] sm:text-xs tracking-[0.28em] uppercase text-[#C8A251] font-medium font-serif">
                 Small Steps Initiative
