@@ -1,6 +1,25 @@
+import crypto from 'crypto';
 import { Order } from '../src/types';
 import { db } from './db';
 import { sendPaymentSuccessAndTicketsEmail } from './email';
+
+/**
+ * Constant-time string comparison. A plain `!==` short-circuits on the
+ * first mismatched byte, which leaks how many leading characters an
+ * attacker guessed correctly via response timing. Webhook secrets and
+ * session tokens should never be compared with `!==`.
+ */
+function safeCompare(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  // Buffers must be equal length for timingSafeEqual — pad instead of
+  // early-returning on length mismatch, which would itself leak length.
+  if (bufA.length !== bufB.length) {
+    crypto.timingSafeEqual(bufA, Buffer.alloc(bufA.length)); // burn constant time
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 // Simulation mode is ONLY for local development, and only when you explicitly
 // opt in — it can NEVER be triggered by anything a client sends. This is the
@@ -194,7 +213,7 @@ export async function handleFlutterwaveWebhook(
     return { success: false, message: 'Webhook not configured.' };
   }
 
-  if (!signature || signature !== settings.secretHash) {
+  if (!signature || !safeCompare(signature, settings.secretHash)) {
     return { success: false, message: 'Invalid webhook signature.' };
   }
 
