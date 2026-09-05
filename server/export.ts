@@ -1,4 +1,4 @@
-import { db } from './db';
+import { db } from './db.js';
 
 /**
  * Generate clean CSV formatted string for administrative datasets
