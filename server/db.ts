@@ -1,6 +1,6 @@
 import crypto from 'crypto';
-import { supabase } from './supabaseClient';
-import { encryptSecret, decryptSecret, maskSecret, generateSessionToken, hashToken } from './crypto';
+import { supabase } from './supabaseClient.js';
+import { encryptSecret, decryptSecret, maskSecret, generateSessionToken, hashToken } from './crypto.js';
 import {
   AdminStats,
   AttendeeInput,
@@ -11,7 +11,7 @@ import {
   OrderItem,
   Ticket,
   TicketType
-} from '../src/types';
+} from '../src/types.js';
 
 // ---------------------------------------------------------------------------
 // Row -> App type mappers (DB is snake_case, app types are camelCase)
