@@ -689,28 +689,53 @@ class DatabaseStore {
   // Sessions (real, revocable login tokens)
   // -------------------------------------------------------------------------
 
-  private sessions: Map<string, { role: 'admin' | 'staff'; displayName: string; expiresAt: number }> = new Map();
+  // -------------------------------------------------------------------------
+  // Sessions (real, revocable login tokens) — persisted in admin_sessions.
+  //
+  // This used to be a plain in-memory Map. That's broken on Vercel: each
+  // serverless function invocation can land on a different, freshly
+  // cold-started instance with its own empty Map, so a session created by
+  // login could be invisible to the very next request — admins would get
+  // logged out randomly, sometimes immediately after logging in. The
+  // admin_sessions table exists specifically so sessions survive across
+  // instances; this now actually uses it.
+  // -------------------------------------------------------------------------
 
   async createSession(role: 'admin' | 'staff', displayName: string, hoursValid = 12): Promise<string> {
     const token = generateSessionToken();
-    const expiresAt = Date.now() + hoursValid * 60 * 60 * 1000;
-    this.sessions.set(hashToken(token), { role, displayName, expiresAt });
+    const expiresAt = new Date(Date.now() + hoursValid * 60 * 60 * 1000).toISOString();
+    const { error } = await supabase.from('admin_sessions').insert({
+      token_hash: hashToken(token),
+      role,
+      display_name: displayName,
+      expires_at: expiresAt
+    });
+    if (error) {
+      throw new Error(`Failed to create session: ${error.message}`);
+    }
     return token;
   }
 
   async resolveSession(token: string): Promise<{ role: 'admin' | 'staff'; displayName: string } | null> {
     const tokenHash = hashToken(token);
-    const session = this.sessions.get(tokenHash);
-    if (!session) return null;
-    if (session.expiresAt < Date.now()) {
-      this.sessions.delete(tokenHash);
+    const { data, error } = await supabase
+      .from('admin_sessions')
+      .select('role, display_name, expires_at')
+      .eq('token_hash', tokenHash)
+      .maybeSingle();
+
+    if (error || !data) return null;
+
+    if (new Date(data.expires_at).getTime() < Date.now()) {
+      supabase.from('admin_sessions').delete().eq('token_hash', tokenHash).then(() => {});
       return null;
     }
-    return { role: session.role, displayName: session.displayName };
+
+    return { role: data.role, displayName: data.display_name };
   }
 
   async revokeSession(token: string): Promise<void> {
-    this.sessions.delete(hashToken(token));
+    await supabase.from('admin_sessions').delete().eq('token_hash', hashToken(token));
   }
 
   // -------------------------------------------------------------------------
