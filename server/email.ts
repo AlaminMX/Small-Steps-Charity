@@ -1,5 +1,5 @@
-import { Order, Ticket } from '../src/types';
-import { db } from './db';
+import { Order, Ticket } from '../src/types.js';
+import { db } from './db.js';
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
 const RESEND_FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Small Steps Tickets <onboarding@resend.dev>';
