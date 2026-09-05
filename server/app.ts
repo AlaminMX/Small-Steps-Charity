@@ -1,14 +1,14 @@
 import express, { Request, Response } from 'express';
-import { db } from './db';
-import { generateCSV } from './export';
+import { db } from './db.js';
+import { generateCSV } from './export.js';
 import {
   handleFlutterwaveWebhook,
   initializeFlutterwavePayment,
   verifyFlutterwaveTransaction
-} from './payment';
-import { sendPaymentSuccessAndTicketsEmail } from './email';
-import { requireAdmin, requireAuth, AuthedRequest } from './authMiddleware';
-import { loginRateLimit } from './rateLimiter';
+} from './payment.js';
+import { sendPaymentSuccessAndTicketsEmail } from './email.js';
+import { requireAdmin, requireAuth, AuthedRequest } from './authMiddleware.js';
+import { loginRateLimit } from './rateLimiter.js';
 
 // Fail loudly at startup instead of silently falling back to a default
 // password. NO hardcoded credential ever belongs in this file — a
