@@ -6,7 +6,7 @@
 // knew the URL.
 
 import { Request, Response, NextFunction } from 'express';
-import { db } from './db';
+import { db } from './db.js';
 
 export interface AuthedRequest extends Request {
   authUser?: { role: 'admin' | 'staff'; displayName: string };
