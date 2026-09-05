@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { Order } from '../src/types';
-import { db } from './db';
-import { sendPaymentSuccessAndTicketsEmail } from './email';
+import { Order } from '../src/types.js';
+import { db } from './db.js';
+import { sendPaymentSuccessAndTicketsEmail } from './email.js';
 
 /**
  * Constant-time string comparison. A plain `!==` short-circuits on the
