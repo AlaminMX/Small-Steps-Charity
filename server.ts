@@ -4,8 +4,8 @@ dotenv.config();
 import express, { Request, Response } from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { db } from './server/db';
-import { createApp } from './server/app';
+import { db } from './server/db.js';
+import { createApp } from './server/app.js';
 
 // LOCAL DEV / TRADITIONAL HOST ENTRYPOINT ONLY.
 //
